@@ -14,6 +14,17 @@ public abstract class Day {
     private record Timed(Object result, long nanos) {
     }
 
+    /** Resultaat van een benchmark van een versie van een part. */
+    private record BenchResult(Object result, long minimumNanos, long maximumNanos, long medianNanos,
+            double averageNanos, long iterations) {
+    }
+
+    /**
+     * Elke uitkomst uit de benchmark wordt hierin verwerkt, zodat de JIT de
+     * aanroepen niet als overbodig kan wegoptimaliseren (dead code elimination).
+     */
+    private static volatile long benchmarkSink;
+
     // resultaten van de laatste run() op de echte input, om improved() mee te vergelijken
     private Timed initialPart1;
     private Timed initialPart2;
@@ -49,21 +60,24 @@ public abstract class Day {
     }
 
     /**
-     * Warmup staat standaard aan. Override met {@code return false} om hem voor
-     * een dag uit te zetten, of start met {@code -Dwarmup=false} om hem overal uit
-     * te zetten.
+     * Niet meer gebruikt: de warmup op het voorbeeld is vervangen door de warmup
+     * op de echte input in bench(). Blijft bestaan omdat de 2025-dagen hem overriden.
      */
+    @Deprecated
     public boolean shouldWarmup() {
-        return true;
+        return false;
     }
 
-    /** Hoe lang de warmup duurt; aan te passen met -DwarmupMs=... */
-    protected long warmupMillis() {
-        return Long.getLong("warmupMs", 2_000L);
+    /**
+     * Meettijd per versie in bench(); aan te passen met -DbenchMs=... Het eerste
+     * vijfde deel daarvan draait als warmup op de echte input en telt niet mee.
+     */
+    protected long benchMillis() {
+        return Long.getLong("benchMs", 2_000L);
     }
 
+    /** Draait part1 en part2 een keer op de echte input en print antwoord en tijd. */
     public void run() {
-        warmup();
         System.out.println("--- Day " + dayNumber + " ---");
         initialPart1 = runPart("Part 1", this::part1, input);
         initialPart2 = runPart("Part 2", this::part2, input);
@@ -105,37 +119,6 @@ public abstract class Day {
         System.out.println(sb);
     }
 
-    /**
-     * Draait part1 en part2 herhaaldelijk op het voorbeeld, zodat de JIT de code
-     * al gecompileerd heeft voordat de echte input getimed wordt.
-     */
-    public void warmup() {
-        if (!shouldWarmup() || "false".equalsIgnoreCase(System.getProperty("warmup"))) {
-            return;
-        }
-        if (exampleInput == null || exampleInput.isEmpty()) {
-            System.out.println("Warmup skipped: no example input for Day " + dayNumber);
-            return;
-        }
-        long durationNanos = warmupMillis() * 1_000_000L;
-        System.out.print("Warming up (" + warmupMillis() + " ms)... ");
-        long start = System.nanoTime();
-        int iterations = 0;
-        try {
-            while (System.nanoTime() - start < durationNanos) {
-                part1(exampleInput);
-                part2(exampleInput);
-                improvedPart1(exampleInput);
-                improvedPart2(exampleInput);
-                iterations++;
-            }
-        } catch (RuntimeException e) {
-            System.out.println("aborted after " + iterations + " iterations: " + e);
-            return;
-        }
-        System.out.println("done (" + iterations + " iterations)");
-    }
-
     public void runExample() {
         if (exampleInput == null) {
             System.out.println("No example input found for Day " + dayNumber);
@@ -147,10 +130,87 @@ public abstract class Day {
         System.out.println();
     }
 
+    /**
+     * Om het antwoord te vinden: voorbeeld, echte input en (als die er is) de
+     * verbeterde versie, elk een keer. Tijden zijn van een koude JVM en dus alleen
+     * indicatief; voor een eerlijke snelheidsvergelijking gebruik je bench().
+     */
     public void runAll() {
         runExample();
         run();
         improved();
+    }
+
+    /**
+     * Om te optimaliseren: meet per part de verbeterde versie (of de reguliere als
+     * er geen verbeterde is) benchMillis() lang herhaaldelijk op de echte input,
+     * met eerst een warmup op diezelfde input, en print min, max, mediaan,
+     * gemiddelde tijd per iteratie en het aantal iteraties.
+     */
+    public void bench() {
+        System.out.println("--- Day " + dayNumber + " (Benchmark, " + benchMillis() + " ms per part) ---");
+        System.out.println(String.format(BENCH_HEADER_FORMAT, "", "min", "max", "median", "avg", "iterations"));
+        benchmarkPart("Part 1", this::part1, this::improvedPart1);
+        benchmarkPart("Part 2", this::part2, this::improvedPart2);
+    }
+
+    /** Meet de verbeterde versie als die bestaat, anders de reguliere. */
+    private void benchmarkPart(String name, java.util.function.Function<List<String>, Object> regular,
+            java.util.function.Function<List<String>, Object> improved) {
+        boolean hasImproved = improved.apply(input) != NOT_IMPLEMENTED;
+        benchmark(hasImproved ? name + " improved" : name, hasImproved ? improved : regular);
+    }
+
+    private void benchmark(String name, java.util.function.Function<List<String>, Object> partMethod) {
+        long totalNanos = benchMillis() * 1_000_000L;
+        long warmupNanos = totalNanos / 5;
+        long measureNanos = totalNanos - warmupNanos;
+
+        try {
+            // warmup op de echte input, zodat de JIT met het juiste profiel compileert
+            long warmupStart = System.nanoTime();
+            while (System.nanoTime() - warmupStart < warmupNanos) {
+                benchmarkSink ^= java.util.Objects.hashCode(partMethod.apply(input));
+            }
+
+            long[] iterationNanos = new long[1024];
+            long iterations = 0;
+            Object result = null;
+            long measureStart = System.nanoTime();
+            long now = measureStart;
+            while (now - measureStart < measureNanos) {
+                long iterationStart = now;
+                result = partMethod.apply(input);
+                now = System.nanoTime();
+                benchmarkSink ^= java.util.Objects.hashCode(result);
+                if (iterations == iterationNanos.length) {
+                    iterationNanos = java.util.Arrays.copyOf(iterationNanos, iterationNanos.length * 2);
+                }
+                iterationNanos[(int) iterations++] = now - iterationStart;
+            }
+
+            long[] measured = java.util.Arrays.copyOf(iterationNanos, (int) iterations);
+            java.util.Arrays.sort(measured);
+            BenchResult bench = new BenchResult(result,
+                    measured[0],
+                    measured[measured.length - 1],
+                    measured[measured.length / 2],
+                    (double) (now - measureStart) / iterations,
+                    iterations);
+            printBench(name, bench);
+        } catch (RuntimeException e) {
+            System.out.println(name + ": aborted: " + e);
+        }
+    }
+
+    /** Kolommen: versie, min, max, median, avg (elk met eenheid) en iterations. */
+    private static final String BENCH_ROW_FORMAT = "%-16s %12.4f ms %12.4f ms %12.4f ms %12.4f ms %,14d";
+    private static final String BENCH_HEADER_FORMAT = "%-16s %15s %15s %15s %15s %14s";
+
+    private static void printBench(String name, BenchResult bench) {
+        System.out.println(String.format(BENCH_ROW_FORMAT, name,
+                millis(bench.minimumNanos()), millis(bench.maximumNanos()), millis(bench.medianNanos()),
+                bench.averageNanos() / 1_000_000.0, bench.iterations()));
     }
 
     private Timed runPart(String name, java.util.function.Function<List<String>, Object> partMethod,
