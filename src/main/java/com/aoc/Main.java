@@ -3,7 +3,7 @@ package com.aoc;
 import java.lang.reflect.Constructor;
 
 public class Main {
-    public static void main(String[] args) {
+    static void main(String[] args) {
         if (args.length == 0) {
             System.out.println("Please specify the day to run (e.g., 1) and optionally the year (default 2026).");
             return;
