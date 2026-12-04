@@ -18,8 +18,11 @@ public class Day04 extends Day {
         if (input == null || input.isEmpty()) {
             return "No input";
         }
-        // TODO
-        return null;
+        long sum = 0;
+        for (String line: input) {
+            sum += findMinimumPatternLength(line);
+        }
+        return sum;
     }
 
     @Override
@@ -27,8 +30,8 @@ public class Day04 extends Day {
         if (input == null || input.isEmpty()) {
             return "No input";
         }
-        // TODO
-        return null;
+
+        return findMinimumPatternLength(String.join("", input));
     }
 
     @Override
@@ -41,8 +44,43 @@ public class Day04 extends Day {
         return NOT_IMPLEMENTED;
     }
 
-    public static void main(String[] args) {
+    static void main(String[] args) {
         Day04 day = new Day04();
         day.runAll();
+        day.bench();
+    }
+
+    private long findMinimumPatternLength(String barcode) {
+        int length = barcode.length();
+        for (int patternLength = 1; patternLength < length; patternLength++) {
+            if (isRepeatableGivenLength(barcode, patternLength)) {
+                return patternLength;
+            }
+        }
+        return barcode.length();
+    }
+
+    private boolean isRepeatableGivenLength(String barcode, int patternLength) {
+        char[] pattern = new char[patternLength];
+
+        int length = barcode.length();
+
+        for (int index = 0; index < length; index++) {
+            char color = barcode.charAt(index);
+
+            if (color == '?') continue;
+
+            int positionInPattern = index % patternLength;
+
+            if (pattern[positionInPattern] == '\0') {
+                pattern[positionInPattern] = color;
+                continue;
+            }
+
+            if (pattern[positionInPattern] != color) {
+                return false;
+            }
+        }
+        return true;
     }
 }
